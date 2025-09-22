@@ -39,3 +39,4 @@ g++ -std=c++17 -Wall -Wextra -pthread -o my_tests snake_test.cpp snake.cpp -lgte
 ./snake
 ./my_tests
 ```
+
