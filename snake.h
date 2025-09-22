@@ -1,3 +1,5 @@
+#pragma once
+
 #include <iostream>
 #include <vector>
 #include <chrono>
@@ -9,157 +11,168 @@
 #include <deque>
 #include <algorithm>
 #include <atomic>
+#include <set>
+#include <mutex>
 
 using namespace std;
-using std::chrono::system_clock;
-using namespace std::this_thread;
 
-char direction = 'r';
-bool paused = false;
-vector<int> top_scores;
-atomic<bool> game_running{true}; // NEW: to stop input_handler safely
+// Game constants
+constexpr int GRID_SIZE = 10;
+constexpr int BASE_SPEED = 500;
+constexpr int MIN_SPEED = 100;
+constexpr int SPEED_STEP = 50;
+constexpr int SCORE_INCREMENT = 10;
+constexpr int POISON_MOVE_INTERVAL = 5;
+constexpr int MAX_LEADERBOARD_SIZE = 10;
 
-// Save original terminal state
-struct termios orig_termios;
+// Character constants
+const string SNAKE_CHAR = "🐍";
+const string FOOD_CHAR = "🍎";
+const string POISON_CHAR = "💀";
+const string EMPTY_CHAR = "⬜";
 
-void reset_terminal() {
-    tcsetattr(STDIN_FILENO, TCSANOW, &orig_termios);
-}
+// Forward declarations
+class GameState;
+class TerminalGuard;
+class Renderer;
+class Leaderboard;
+class InputHandler;
+class SnakeGame;
 
-void input_handler() {
-    // change terminal settings
-    struct termios newt;
-    tcgetattr(STDIN_FILENO, &orig_termios);
-    newt = orig_termios;
-    newt.c_lflag &= ~(ICANON | ECHO);
-    tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-
-    map<char, char> keymap = {{'d', 'r'}, {'a', 'l'}, {'w', 'u'}, {'s', 'd'}};
-
-    while (game_running.load()) {
-        char input = getchar();
-        if (input == 'p') {
-            paused = !paused;
-        } else if (input == 'q') {
-            game_running = false;
-            break;
-        } else if (keymap.find(input) != keymap.end()) {
-            direction = keymap[input];
-        }
-    }
-
-    reset_terminal(); // restore terminal when exiting
-}
-
-pair<int, int> generate_food(int size, const deque<pair<int, int>>& snake, pair<int,int> other_food = make_pair(-1,-1)) {
-    while (true) {
-        pair<int, int> food = make_pair(rand() % size, rand() % size);
-        if (find(snake.begin(), snake.end(), food) == snake.end() && food != other_food) {
-            return food;
-        }
-    }
-}
-
-void render_game(int size, deque<pair<int, int>> &snake, pair<int, int> food, pair<int,int> poison) {
-    for(size_t i=0;i<size;i++){
-        for(size_t j=0;j<size;j++){
-            if (i == food.first && j == food.second){
-                cout << "🍎";
-            } else if (i == poison.first && j == poison.second){
-                cout << "💀";
-            } else if (find(snake.begin(), snake.end(), make_pair(int(i), int(j))) != snake.end()) {
-                cout << "🐍";
-            }else{
-                cout << "⬜";
-            }
-        }
-        cout << endl;
-    }
-}
-
-pair<int,int> get_next_head(pair<int,int> current, char direction){
-    pair<int, int> next; 
-    if(direction =='r'){
-        next = make_pair(current.first,(current.second+1) % 10);
-    }else if (direction=='l'){
-        next = make_pair(current.first, current.second==0?9:current.second-1);
-    }else if(direction =='d'){
-        next = make_pair((current.first+1)%10,current.second);
-    }else if (direction=='u'){
-        next = make_pair(current.first==0?9:current.first-1, current.second);
-    }
-    return next;
-}
-
-int calculate_speed(int food_eaten, int base_speed = 500, int min_speed = 100, int step = 50) {
-    int reduced = base_speed - (food_eaten) * step;
-    return max(min_speed, reduced);
-}
-
-void update_leaderboard(int score) {
-    top_scores.push_back(score);
-    sort(top_scores.begin(), top_scores.end(), greater<int>());
-    if (top_scores.size() > 10) top_scores.resize(10);
-
-    cout << "\n===== Leaderboard =====" << endl;
-    for (size_t i=0; i<top_scores.size(); i++) {
-        cout << i+1 << ". " << top_scores[i] << endl;
-    }
-    cout << "=======================" << endl;
-}
-
-bool game_play(){
-    int score = 0;
-    int speed = 500;
-
-    system("clear");
+// Game state encapsulation
+class GameState {
+public:
+    GameState();
+    
+    // Thread-safe accessors
+    char getDirection() const;
+    void setDirection(char dir);
+    
+    bool isPaused() const;
+    void setPaused(bool p);
+    
+    bool isRunning() const;
+    void setRunning(bool r);
+    
+    int getScore() const;
+    void addScore(int points);
+    
+    const deque<pair<int, int>>& getSnake() const;
+    void setSnake(const deque<pair<int, int>>& s);
+    
+    pair<int, int> getFood() const;
+    void setFood(const pair<int, int>& f);
+    
+    pair<int, int> getPoison() const;
+    void setPoison(const pair<int, int>& p);
+    
+    int getMoves() const;
+    void incrementMoves();
+    
+    // Snake operations
+    void addSnakeSegment(const pair<int, int>& head);
+    void removeSnakeTail();
+    bool isSnakeAt(const pair<int, int>& pos) const;
+    
+    // Reset game state
+    void reset();
+    
+private:
+    mutable mutex stateMutex;
+    atomic<char> direction;
+    atomic<bool> paused;
+    atomic<bool> running;
+    atomic<int> score;
+    atomic<int> moves;
+    
     deque<pair<int, int>> snake;
-    snake.push_back(make_pair(0,0));
+    set<pair<int, int>> snakeSet; // For O(1) lookup
+    pair<int, int> food;
+    pair<int, int> poison;
+};
 
-    pair<int, int> food = generate_food(10, snake);
-    pair<int, int> poison = generate_food(10, snake, food);
-    int moves = 0;
+// RAII terminal management
+class TerminalGuard {
+public:
+    TerminalGuard();
+    ~TerminalGuard();
+    
+private:
+    struct termios orig_termios;
+};
 
-    for(pair<int, int> head=make_pair(0,1);; head = get_next_head(head, direction)){
-        if (!game_running) return false;
-        if (paused) {
-            sleep_for(std::chrono::milliseconds(100));
-            continue;
-        }
+// Rendering class
+class Renderer {
+public:
+    void render(const GameState& state) const;
+    void clearScreen() const;
+    void showGameOver() const;
+    void showScore(int score, int snakeLength) const;
+    
+private:
+    void renderGrid(const GameState& state) const;
+};
 
-        cout << "\033[H";
-        if (find(snake.begin(), snake.end(), head) != snake.end()) {
-            system("clear");
-            cout << "Game Over" << endl;
-            update_leaderboard(score);
-            break;
-        }else if (head.first == poison.first && head.second == poison.second) {
-            system("clear");
-            cout << "Game Over" << endl;
-            update_leaderboard(score);
-            break;
-        }else if (head.first == food.first && head.second == food.second) {
-            food = generate_food(10, snake, poison);
-            snake.push_back(head);  
-            score += 10;
-            speed = calculate_speed(score/10);         
-        }else{
-            snake.push_back(head);
-            snake.pop_front();
-        }
+// Leaderboard management
+class Leaderboard {
+public:
+    void addScore(int score);
+    void display() const;
+    const vector<int>& getScores() const;
+    
+private:
+    vector<int> scores;
+    mutable mutex scoresMutex;
+};
 
-        moves++;
-        if (moves % 5 == 0) {
-            poison = generate_food(10, snake, food);
-        }
+// Input handling
+class InputHandler {
+public:
+    InputHandler(GameState& state);
+    ~InputHandler();
+    
+    void start();
+    void stop();
+    
+private:
+    void inputLoop();
+    
+    GameState& gameState;
+    thread inputThread;
+    atomic<bool> shouldStop;
+    map<char, char> keymap;
+};
 
-        render_game(10, snake, food, poison);
-        cout << "length of snake: " << snake.size() << endl;
-        cout << "score: " << score << endl;
+// Game utilities
+class GameUtils {
+public:
+    static pair<int, int> generateFood(const GameState& state, 
+                                      const pair<int, int>& otherFood = {-1, -1});
+    static pair<int, int> getNextHead(const pair<int, int>& current, char direction);
+    static int calculateSpeed(int foodEaten);
+    static bool isValidPosition(const pair<int, int>& pos);
+};
 
-        sleep_for(std::chrono::milliseconds(speed));
-    }
-
-    reset_terminal();
-    return true;
-}
+// Main game class
+class SnakeGame {
+public:
+    SnakeGame();
+    ~SnakeGame();
+    
+    void run();
+    
+private:
+    void initializeGame();
+    bool playGame();
+    bool askPlayAgain();
+    void updateGame();
+    bool checkCollisions();
+    void handleFoodConsumption();
+    void updatePoisonPosition();
+    
+    GameState gameState;
+    Renderer renderer;
+    Leaderboard leaderboard;
+    unique_ptr<InputHandler> inputHandler;
+    unique_ptr<TerminalGuard> terminalGuard;
+};
